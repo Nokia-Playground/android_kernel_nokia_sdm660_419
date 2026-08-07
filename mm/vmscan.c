@@ -4634,9 +4634,10 @@ static bool should_abort_scan(struct lruvec *lruvec, unsigned long seq,
 		if (!managed_zone(zone))
 			continue;
 
-		wmark = current_is_kswapd() ? high_wmark_pages(zone) :
-						 low_wmark_pages(zone);
-		if (wmark > zone_page_state(zone, NR_FREE_PAGES))
+		wmark = current_is_kswapd() ?
+			high_wmark_pages(zone) + MIN_LRU_BATCH :
+			low_wmark_pages(zone);
+		if (!zone_watermark_ok(zone, 0, wmark, sc->reclaim_idx, 0))
 			return false;
 	}
 
