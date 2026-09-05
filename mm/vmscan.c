@@ -4289,7 +4289,11 @@ static bool isolate_page(struct lruvec *lruvec, struct page *page, struct scan_c
 	if (!get_page_unless_zero(page))
 		return false;
 
-	ClearPageLRU(page);
+	/* Another isolator may claim PG_lru before acquiring lru_lock. */
+	if (!TestClearPageLRU(page)) {
+		put_page(page);
+		return false;
+	}
 
 	/* see the comment on MAX_NR_TIERS */
 	if (!PageReferenced(page))
