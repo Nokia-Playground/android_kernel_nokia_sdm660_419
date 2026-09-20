@@ -4486,12 +4486,16 @@ static int evict_pages(struct lruvec *lruvec, struct scan_control *sc, int swapp
 	int type;
 	int scanned;
 	int reclaimed;
+	int total_reclaimed = 0;
+	int nr_taken = 0;
+	int file;
 	LIST_HEAD(list);
 	LIST_HEAD(clean);
 	struct page *page;
 	struct page *next;
 	enum vm_event_item item;
 	struct lru_gen_mm_walk *walk;
+	struct reclaim_stat stat;
 	bool skip_retry = false;
 	struct mem_cgroup *memcg = lruvec_memcg(lruvec);
 	struct pglist_data *pgdat = lruvec_pgdat(lruvec);
@@ -4506,14 +4510,22 @@ static int evict_pages(struct lruvec *lruvec, struct scan_control *sc, int swapp
 	if (get_nr_gens(lruvec, !swappiness) == MIN_NR_GENS)
 		scanned = 0;
 
+	file = (type == LRU_GEN_FILE);
+	list_for_each_entry(page, &list, lru)
+		nr_taken += hpage_nr_pages(page);
+	if (nr_taken)
+		__mod_node_page_state(pgdat, NR_ISOLATED_ANON + file, nr_taken);
+
 	spin_unlock_irq(&pgdat->lru_lock);
 
 	if (list_empty(&list))
 		return scanned;
 
 retry:
-	reclaimed = shrink_page_list(&list, pgdat, sc, 0, NULL, false);
+	memset(&stat, 0, sizeof(stat));
+	reclaimed = shrink_page_list(&list, pgdat, sc, 0, &stat, false);
 	sc->nr_reclaimed += reclaimed;
+	total_reclaimed += reclaimed;
 
 	list_for_each_entry_safe_reverse(page, next, &list, lru) {
 		if (!page_evictable(page)) {
@@ -4546,6 +4558,9 @@ retry:
 
 	putback_inactive_pages(lruvec, &list);
 
+	if (list_empty(&clean) && nr_taken)
+		__mod_node_page_state(pgdat, NR_ISOLATED_ANON + file, -nr_taken);
+
 	walk = current->reclaim_state ? current->reclaim_state->mm_walk : NULL;
 	if (walk && walk->batched)
 		reset_batch_size(lruvec, walk);
@@ -4560,6 +4575,15 @@ retry:
 	mem_cgroup_uncharge_list(&list);
 	free_unref_page_list(&list);
 
+	if (!skip_retry && nr_taken && stat.nr_unqueued_dirty == nr_taken)
+		wakeup_flusher_threads(WB_REASON_VMSCAN);
+
+	sc->nr.dirty += stat.nr_dirty;
+	sc->nr.congested += stat.nr_congested;
+	sc->nr.unqueued_dirty += stat.nr_unqueued_dirty;
+	sc->nr.writeback += stat.nr_writeback;
+	sc->nr.immediate += stat.nr_immediate;
+
 	INIT_LIST_HEAD(&list);
 	list_splice_init(&clean, &list);
 
@@ -4568,7 +4592,11 @@ retry:
 		goto retry;
 	}
 
-	if (!reclaimed) {
+	sc->nr.taken += nr_taken;
+	if (file)
+		sc->nr.file_taken += nr_taken;
+
+	if (!total_reclaimed) {
 		item = current_is_kswapd() ? LRU_KSWAPD_ANON : LRU_DIRECT_ANON;
 		count_vm_event(item + type);
 	}
