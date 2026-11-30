@@ -3696,7 +3696,12 @@ static void walk_mm(struct lruvec *lruvec, struct mm_struct *mm, struct lru_gen_
 
 static struct lru_gen_mm_walk *set_mm_walk(struct pglist_data *pgdat)
 {
-	struct lru_gen_mm_walk *walk = current->reclaim_state->mm_walk;
+	struct lru_gen_mm_walk *walk;
+
+	if (!current->reclaim_state)
+		return NULL;
+
+	walk = current->reclaim_state->mm_walk;
 
 	if (pgdat && current_is_kswapd()) {
 		VM_WARN_ON_ONCE(walk);
@@ -3716,7 +3721,12 @@ static struct lru_gen_mm_walk *set_mm_walk(struct pglist_data *pgdat)
 
 static void clear_mm_walk(void)
 {
-	struct lru_gen_mm_walk *walk = current->reclaim_state->mm_walk;
+	struct lru_gen_mm_walk *walk;
+
+	if (!current->reclaim_state)
+		return;
+
+	walk = current->reclaim_state->mm_walk;
 
 	VM_WARN_ON_ONCE(walk && memchr_inv(walk->nr_pages, 0,
 					     sizeof(walk->nr_pages)));
@@ -3870,6 +3880,7 @@ static bool try_to_inc_max_seq(struct lruvec *lruvec, unsigned long max_seq,
 			       struct scan_control *sc, bool can_swap, bool force_scan)
 {
 	bool success;
+	bool clear = !current->reclaim_state || !current->reclaim_state->mm_walk;
 	struct lru_gen_mm_walk *walk;
 	struct mm_struct *mm = NULL;
 	struct lru_gen_struct *lrugen = &lruvec->lrugen;
@@ -3911,7 +3922,8 @@ static bool try_to_inc_max_seq(struct lruvec *lruvec, unsigned long max_seq,
 
 	} while (mm);
 
-	clear_mm_walk();
+	if (clear)
+		clear_mm_walk();
 done:
 	if (success)
 		inc_max_seq(lruvec, can_swap, force_scan);
@@ -5478,6 +5490,8 @@ static void shrink_node_memcg(struct pglist_data *pgdat, struct mem_cgroup *memc
 	unsigned long nr_to_reclaim = sc->nr_to_reclaim;
 	struct blk_plug plug;
 	bool proportional_reclaim;
+
+	*lru_pages = 0;
 
 	if (lru_gen_enabled() || lru_gen_switching()) {
 		lru_gen_shrink_lruvec(lruvec, sc);
