@@ -217,11 +217,11 @@ static int binder_allocate_page_range(struct binder_alloc *alloc,
 				      void __user *start, void __user *end)
 {
 	void __user *page_addr;
-	unsigned long user_page_addr;
 	struct binder_lru_page *page;
 	struct vm_area_struct *vma = NULL;
 	struct mm_struct *mm = NULL;
 	bool need_mm = false;
+	int ret = 0;
 
 	binder_alloc_debug(BINDER_DEBUG_BUFFER_ALLOC,
 		     "%d: allocate pages %pK-%pK\n",
@@ -243,20 +243,17 @@ static int binder_allocate_page_range(struct binder_alloc *alloc,
 	if (need_mm && mmget_not_zero(alloc->vma_vm_mm))
 		mm = alloc->vma_vm_mm;
 
-	if (mm) {
-		mmap_write_lock(mm);
-		vma = alloc->vma;
-	}
-
-	if (!vma && need_mm) {
+	if (need_mm && !mm) {
 		binder_alloc_debug(BINDER_DEBUG_USER_ERROR,
 				   "%d: binder_alloc_buf failed to map pages in userspace, no vma\n",
 				   alloc->pid);
+		ret = -ESRCH;
 		goto err_no_vma;
 	}
 
 	for (page_addr = start; page_addr < end; page_addr += PAGE_SIZE) {
-		int ret;
+		struct page *new_page;
+		unsigned long user_page_addr;
 		bool on_lru;
 		size_t index;
 
@@ -273,28 +270,52 @@ static int binder_allocate_page_range(struct binder_alloc *alloc,
 			continue;
 		}
 
-		if (WARN_ON(!vma))
+		if (WARN_ON(!mm)) {
+			ret = -ESRCH;
 			goto err_page_ptr_cleared;
+		}
 
 		trace_binder_alloc_page_start(alloc, index);
-		page->page_ptr = alloc_page(GFP_KERNEL |
-					    __GFP_HIGHMEM |
-					    __GFP_ZERO);
-		if (!page->page_ptr) {
+		new_page = alloc_page(GFP_KERNEL |
+				      __GFP_HIGHMEM |
+				      __GFP_ZERO);
+		if (!new_page) {
 			pr_err("%d: binder_alloc_buf failed for page at %pK\n",
 				alloc->pid, page_addr);
+			ret = -ENOMEM;
 			goto err_alloc_page_failed;
 		}
-		page->alloc = alloc;
-		INIT_LIST_HEAD(&page->lru);
+
+		/*
+		 * Don't allocate page inside mmap_write_lock(mm), as direct
+		 * reclaim can stall page faults for a long time.
+		 */
+		mmap_write_lock(mm);
+		vma = alloc->vma;
+		if (!vma) {
+			mmap_write_unlock(mm);
+			__free_page(new_page);
+			binder_alloc_debug(BINDER_DEBUG_USER_ERROR,
+					   "%d: binder_alloc_buf failed to map pages in userspace, no vma\n",
+					   alloc->pid);
+			ret = -ESRCH;
+			goto err_alloc_page_failed;
+		}
 
 		user_page_addr = (uintptr_t)page_addr;
-		ret = vm_insert_page(vma, user_page_addr, page[0].page_ptr);
+		ret = vm_insert_page(vma, user_page_addr, new_page);
+		mmap_write_unlock(mm);
 		if (ret) {
 			pr_err("%d: binder_alloc_buf failed to map page at %lx in userspace\n",
 			       alloc->pid, user_page_addr);
+			__free_page(new_page);
+			ret = -ENOMEM;
 			goto err_vm_insert_page_failed;
 		}
+
+		page->page_ptr = new_page;
+		page->alloc = alloc;
+		INIT_LIST_HEAD(&page->lru);
 
 		if (index + 1 > alloc->pages_high)
 			alloc->pages_high = index + 1;
@@ -302,24 +323,18 @@ static int binder_allocate_page_range(struct binder_alloc *alloc,
 		trace_binder_alloc_page_end(alloc, index);
 		/* vm_insert_page does not seem to increment the refcount */
 	}
-	if (mm) {
-		mmap_write_unlock(mm);
+	if (mm)
 		mmput_async(mm);
-	}
 	return 0;
 
 err_vm_insert_page_failed:
-	__free_page(page->page_ptr);
-	page->page_ptr = NULL;
 err_alloc_page_failed:
 err_page_ptr_cleared:
 	binder_free_page_range(alloc, start, page_addr);
 err_no_vma:
-	if (mm) {
-		mmap_write_unlock(mm);
+	if (mm)
 		mmput_async(mm);
-	}
-	return vma ? -ENOMEM : -ESRCH;
+	return ret;
 }
 
 
