@@ -4937,6 +4937,8 @@ static struct attribute_group lru_gen_attr_group = {
  *                          debugfs interface
  ******************************************************************************/
 
+#ifdef CONFIG_DEBUG_FS
+
 static void *lru_gen_seq_start(struct seq_file *m, loff_t *pos)
 {
 	struct mem_cgroup *memcg;
@@ -5288,6 +5290,8 @@ static const struct file_operations lru_gen_ro_fops = {
 	.release = seq_release,
 };
 
+#endif /* CONFIG_DEBUG_FS */
+
 /******************************************************************************
  *                          initialization
  ******************************************************************************/
@@ -5343,8 +5347,10 @@ static int __init init_lru_gen(void)
 	if (sysfs_create_group(mm_kobj, &lru_gen_attr_group))
 		pr_err("lru_gen: failed to create sysfs group\n");
 
+#ifdef CONFIG_DEBUG_FS
 	debugfs_create_file("lru_gen", 0644, NULL, NULL, &lru_gen_rw_fops);
 	debugfs_create_file("lru_gen_full", 0444, NULL, NULL, &lru_gen_ro_fops);
+#endif
 
 	return 0;
 };
