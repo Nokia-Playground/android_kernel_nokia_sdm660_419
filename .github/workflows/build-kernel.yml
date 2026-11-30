@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - lineage-24.0
+      - staging/lin24
 
 permissions:
   contents: write
