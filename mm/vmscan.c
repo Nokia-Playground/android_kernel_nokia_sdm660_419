@@ -5451,6 +5451,8 @@ static int __init init_lru_gen(void)
 {
 	BUILD_BUG_ON(MIN_NR_GENS + 1 >= MAX_NR_GENS);
 	BUILD_BUG_ON(BIT(LRU_GEN_WIDTH) <= MAX_NR_GENS);
+	WRITE_ONCE(lru_gen_min_ttl,
+		   msecs_to_jiffies(CONFIG_LRU_GEN_MIN_TTL_MS));
 	if (sysfs_create_group(mm_kobj, &lru_gen_attr_group))
 		pr_err("lru_gen: failed to create sysfs group\n");
 
