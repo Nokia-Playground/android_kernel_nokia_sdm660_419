@@ -1108,10 +1108,17 @@ void dm_bufio_prefetch(struct dm_bufio_client *c,
 		       sector_t block, unsigned n_blocks)
 {
 	struct blk_plug plug;
+	sector_t dev_blocks;
 
 	LIST_HEAD(write_list);
 
 	BUG_ON(dm_bufio_in_request());
+
+	dev_blocks = dm_bufio_get_device_size(c);
+	if (block >= dev_blocks || !n_blocks)
+		return;
+	if (n_blocks > dev_blocks - block)
+		n_blocks = dev_blocks - block;
 
 	blk_start_plug(&plug);
 	dm_bufio_lock(c);
