@@ -62,6 +62,8 @@ jobs:
           ls -lh artifacts/
 
       - name: Repack arrow_boot.img with 4.19 Kernel & Arrow-419 Cmdline
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
         run: |
           python3 - << 'PYEOF'
           import hashlib
@@ -70,7 +72,8 @@ jobs:
 
           BASE_BOOT = "arrow_boot.img"
           NEW_KERNEL = "artifacts/Image.gz-dtb"
-          OUT_BOOT = "artifacts/arrow-419-boot.img"
+          RUN_NUMBER = os.environ["RUN_NUMBER"]
+          OUT_BOOT = f"artifacts/arrow_boot_{RUN_NUMBER}.img"
           MAX_BOOT_SIZE = 67108864  # 64 MiB PL2 boot partition
 
           NEW_CMDLINE = (
@@ -187,7 +190,7 @@ jobs:
           print(f"Output boot.img:  {OUT_BOOT} ({len(out)} bytes / {MAX_BOOT_SIZE} max)")
           PYEOF
 
-          ls -lh artifacts/arrow-419-boot.img
+          ls -lh "artifacts/arrow_boot_${RUN_NUMBER}.img"
 
       - name: Package AnyKernel3 Zip
         run: |
@@ -285,6 +288,7 @@ jobs:
           retention-days: 3
 
       - name: Create GitHub Release & Upload Assets
+        id: release
         if: success()
         uses: softprops/action-gh-release@v2
         with:
@@ -293,10 +297,33 @@ jobs:
           draft: false
           prerelease: false
           files: |
-            artifacts/arrow-419-boot.img
+            artifacts/arrow_boot_${{ github.run_number }}.img
             artifacts/*.zip
             artifacts/Image.gz
             artifacts/Image.gz-dtb
             build.log
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Write Release Link to Job Summary
+        if: success()
+        env:
+          RELEASE_URL: ${{ steps.release.outputs.url }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          BOOT_NAME="arrow_boot_${RUN_NUMBER}.img"
+          ZIP_NAME="AnyKernel3-PL2-4.19-Arrow-419-${RUN_NUMBER}.zip"
+          {
+            echo "### Arrow-419 Build Successful (Run #${RUN_NUMBER})"
+            echo ""
+            echo "- **Release Page:** [arrow-419-pl2-run${RUN_NUMBER}](${RELEASE_URL})"
+            echo "- **Boot Image:** \`${BOOT_NAME}\`"
+            echo "- **AnyKernel3 Zip:** \`${ZIP_NAME}\`"
+            echo ""
+            echo "#### Quick Test"
+            echo '```bash'
+            echo "fastboot boot ${BOOT_NAME}"
+            echo "# or flash active slot:"
+            echo "fastboot flash boot_b ${BOOT_NAME}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
