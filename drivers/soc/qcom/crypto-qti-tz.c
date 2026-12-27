@@ -29,8 +29,10 @@ static int crypto_qti_program_key_legacy(const struct blk_crypto_key *key,
 					 struct qtee_shm *shm)
 {
 	uint32_t half = key->size / 2;
+	u32 *words = shm->vaddr;
 	char *tzbuf = shm->vaddr;
 	struct scm_desc desc = {0};
+	unsigned int i;
 	int err;
 
 	if (key->is_hw_wrapped || key->size != 64)
@@ -38,9 +40,14 @@ static int crypto_qti_program_key_legacy(const struct blk_crypto_key *key,
 
 	/*
 	 * Legacy SDM660/SDM630 4.4 TZ (TZ_ES_SET_ICE_KEY, 0x02001002) takes
-	 * separate raw key and salt buffers without per-word BE32 swapping.
+	 * raw unswapped key and salt bytes (matching security/pfe/pfk_ice.c).
+	 * fs/crypto/keysetup_v1.c pre-swaps FSCRYPT_MODE_PRIVATE key words
+	 * with __cpu_to_be32s() expecting crypto_qti_program_key() to swap
+	 * them back, so apply the same word swap here to undo it.
 	 */
 	memcpy(tzbuf, key->raw, key->size);
+	for (i = 0; i < key->size / sizeof(u32); i++)
+		__cpu_to_be32s(&words[i]);
 	dmac_flush_range(tzbuf, tzbuf + key->size);
 
 	desc.arginfo = TZ_ES_SET_ICE_KEY_PARAM_ID;
