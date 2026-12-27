@@ -22,6 +22,41 @@
 #include "crypto-qti-tz.h"
 
 unsigned int storage_type = SDCC_CE;
+static bool use_legacy_tz_ice;
+
+static int crypto_qti_program_key_legacy(const struct blk_crypto_key *key,
+					 unsigned int slot,
+					 struct qtee_shm *shm)
+{
+	uint32_t half = key->size / 2;
+	char *tzbuf = shm->vaddr;
+	struct scm_desc desc = {0};
+	int err;
+
+	if (key->is_hw_wrapped || key->size != 64)
+		return -EOPNOTSUPP;
+
+	/*
+	 * Legacy SDM660/SDM630 4.4 TZ (TZ_ES_SET_ICE_KEY, 0x02001002) takes
+	 * separate raw key and salt buffers without per-word BE32 swapping.
+	 */
+	memcpy(tzbuf, key->raw, key->size);
+	dmac_flush_range(tzbuf, tzbuf + key->size);
+
+	desc.arginfo = TZ_ES_SET_ICE_KEY_PARAM_ID;
+	desc.args[0] = slot;
+	desc.args[1] = shm->paddr;
+	desc.args[2] = half;
+	desc.args[3] = shm->paddr + half;
+	desc.args[4] = half;
+
+	err = scm_call2_noretry(TZ_ES_SET_ICE_KEY_ID, &desc);
+	if (err)
+		pr_err("%s: SCM call Error: 0x%x slot %d\n",
+		       __func__, err, slot);
+
+	return err;
+}
 
 int crypto_qti_program_key(struct crypto_vops_qti_entry *ice_entry,
 			   const struct blk_crypto_key *key,
@@ -42,6 +77,12 @@ int crypto_qti_program_key(struct crypto_vops_qti_entry *ice_entry,
 	err = qtee_shmbridge_allocate_shm(key->size, &shm);
 	if (err)
 		return -ENOMEM;
+
+	if (use_legacy_tz_ice) {
+		err = crypto_qti_program_key_legacy(key, slot, &shm);
+		qtee_shmbridge_free_shm(&shm);
+		return err;
+	}
 
 	tzbuf = shm.vaddr;
 
@@ -65,6 +106,14 @@ int crypto_qti_program_key(struct crypto_vops_qti_entry *ice_entry,
 
 
 	err = scm_call2_noretry(smc_id, &desc);
+	if (err == -EOPNOTSUPP) {
+		pr_info("%s: CE_TYPE ICE SMC unsupported, falling back to legacy TZ_ES_SET_ICE_KEY\n",
+			__func__);
+		use_legacy_tz_ice = true;
+		err = crypto_qti_program_key_legacy(key, slot, &shm);
+		qtee_shmbridge_free_shm(&shm);
+		return err;
+	}
 	if (err)
 		pr_err("%s:SCM call Error: 0x%x slot %d\n",
 				__func__, err, slot);
@@ -81,6 +130,17 @@ int crypto_qti_invalidate_key(
 	uint32_t smc_id = 0;
 	struct scm_desc desc = {0};
 
+	if (use_legacy_tz_ice) {
+		smc_id = TZ_ES_INVALIDATE_ICE_KEY_ID;
+		desc.arginfo = TZ_ES_INVALIDATE_ICE_KEY_PARAM_ID;
+		desc.args[0] = slot;
+		err = scm_call2_noretry(smc_id, &desc);
+		if (err)
+			pr_err("%s: legacy SCM call Error: 0x%x\n",
+			       __func__, err);
+		return err;
+	}
+
 	smc_id = TZ_ES_INVALIDATE_ICE_KEY_CE_TYPE_ID;
 
 	desc.arginfo = TZ_ES_INVALIDATE_ICE_KEY_CE_TYPE_PARAM_ID;
@@ -88,6 +148,14 @@ int crypto_qti_invalidate_key(
 	desc.args[1] = storage_type;
 
 	err = scm_call2_noretry(smc_id, &desc);
+	if (err == -EOPNOTSUPP) {
+		use_legacy_tz_ice = true;
+		memset(&desc, 0, sizeof(desc));
+		smc_id = TZ_ES_INVALIDATE_ICE_KEY_ID;
+		desc.arginfo = TZ_ES_INVALIDATE_ICE_KEY_PARAM_ID;
+		desc.args[0] = slot;
+		err = scm_call2_noretry(smc_id, &desc);
+	}
 	if (err)
 		pr_err("%s:SCM call Error: 0x%x\n", __func__, err);
 	return err;
