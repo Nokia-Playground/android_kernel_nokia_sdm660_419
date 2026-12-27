@@ -798,6 +798,74 @@ cmd_err:
 	return ioc_err ? ioc_err : err;
 }
 
+static int mmc_blk_ioctl_rpmb_cmd(struct mmc_blk_data *md,
+				  struct mmc_ioc_rpmb __user *user,
+				  struct mmc_rpmb_data *rpmb)
+{
+	struct mmc_blk_ioc_data **idata;
+	struct mmc_ioc_cmd __user *cmds = user->cmds;
+	struct mmc_card *card;
+	struct mmc_queue *mq;
+	int i, err = 0, ioc_err = 0;
+	int num_of_cmds = 0;
+	struct request *req;
+
+	idata = kcalloc(MMC_IOC_MAX_RPMB_CMD, sizeof(*idata), GFP_KERNEL);
+	if (!idata)
+		return -ENOMEM;
+
+	for (i = 0; i < MMC_IOC_MAX_RPMB_CMD; i++) {
+		idata[i] = mmc_blk_ioctl_copy_from_user(&cmds[i]);
+		if (IS_ERR(idata[i])) {
+			err = PTR_ERR(idata[i]);
+			goto cmd_err;
+		}
+		if (!idata[i]->ic.opcode) {
+			kfree(idata[i]->buf);
+			kfree(idata[i]);
+			break;
+		}
+		idata[i]->rpmb = rpmb;
+		num_of_cmds++;
+	}
+
+	if (!num_of_cmds)
+		goto cmd_err;
+
+	card = md->queue.card;
+	if (IS_ERR_OR_NULL(card)) {
+		err = card ? PTR_ERR(card) : -ENODEV;
+		goto cmd_err;
+	}
+
+	mq = &md->queue;
+	req = blk_get_request(mq->queue,
+		idata[0]->ic.write_flag ? REQ_OP_DRV_OUT : REQ_OP_DRV_IN, 0);
+	if (IS_ERR(req)) {
+		err = PTR_ERR(req);
+		goto cmd_err;
+	}
+	req_to_mmc_queue_req(req)->drv_op = MMC_DRV_OP_IOCTL_RPMB;
+	req_to_mmc_queue_req(req)->drv_op_result = -EIO;
+	req_to_mmc_queue_req(req)->drv_op_data = idata;
+	req_to_mmc_queue_req(req)->ioc_count = num_of_cmds;
+	blk_execute_rq(mq->queue, NULL, req, 0);
+	ioc_err = req_to_mmc_queue_req(req)->drv_op_result;
+
+	for (i = 0; i < num_of_cmds && !err; i++)
+		err = mmc_blk_ioctl_copy_to_user(&cmds[i], idata[i]);
+
+	blk_put_request(req);
+
+cmd_err:
+	for (i = 0; i < num_of_cmds; i++) {
+		kfree(idata[i]->buf);
+		kfree(idata[i]);
+	}
+	kfree(idata);
+	return ioc_err ? ioc_err : err;
+}
+
 static int mmc_blk_check_blkdev(struct block_device *bdev)
 {
 	/*
@@ -2572,6 +2640,11 @@ static long mmc_rpmb_ioctl(struct file *filp, unsigned int cmd,
 	case MMC_IOC_MULTI_CMD:
 		ret = mmc_blk_ioctl_multi_cmd(rpmb->md,
 					(struct mmc_ioc_multi_cmd __user *)arg,
+					rpmb);
+		break;
+	case MMC_IOC_RPMB_CMD:
+		ret = mmc_blk_ioctl_rpmb_cmd(rpmb->md,
+					(struct mmc_ioc_rpmb __user *)arg,
 					rpmb);
 		break;
 	default:
