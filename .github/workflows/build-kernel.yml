@@ -1,10 +1,10 @@
-name: Build Nokia 6.1 (PL2) 4.19 Kernel
+name: Build Nokia 6.1 (PL2) 4.19 Kernel (Arrow-419)
 
 on:
   workflow_dispatch:
   push:
     branches:
-      - lineage-24.0
+      - Arrow-419
 
 permissions:
   contents: write
@@ -61,6 +61,134 @@ jobs:
           echo "Kernel images built successfully:"
           ls -lh artifacts/
 
+      - name: Repack arrow_boot.img with 4.19 Kernel & Arrow-419 Cmdline
+        run: |
+          python3 - << 'PYEOF'
+          import hashlib
+          import os
+          import struct
+
+          BASE_BOOT = "arrow_boot.img"
+          NEW_KERNEL = "artifacts/Image.gz-dtb"
+          OUT_BOOT = "artifacts/arrow-419-boot.img"
+          MAX_BOOT_SIZE = 67108864  # 64 MiB PL2 boot partition
+
+          NEW_CMDLINE = (
+              "androidboot.hardware=qcom "
+              "msm_rtb.filter=0x37 "
+              "ehci-hcd.park=3 "
+              "lpm_levels.sleep_disabled=1 "
+              "androidboot.configfs=true "
+              "sched_enable_power_aware=1 "
+              "androidboot.usbcontroller=a800000.dwc3 "
+              "service_locator.enable=1 "
+              "loop.max_part=7 "
+              "androidboot.boot_devices=soc/c0c4000.sdhci "
+              "androidboot.selinux=permissive "
+              "printk.devkmsg=on "
+              "buildvariant=userdebug"
+          ).encode("ascii")
+
+          assert len(NEW_CMDLINE) < 512, f"cmdline too long: {len(NEW_CMDLINE)}"
+
+          def pad_to(data: bytes, page_size: int) -> bytes:
+              rem = len(data) % page_size
+              return data if rem == 0 else data + b"\x00" * (page_size - rem)
+
+          with open(BASE_BOOT, "rb") as f:
+              base = f.read()
+
+          magic = base[:8]
+          assert magic == b"ANDROID!", f"Bad magic: {magic!r}"
+
+          (
+              old_ksize,
+              kernel_addr,
+              ramdisk_size,
+              ramdisk_addr,
+              second_size,
+              second_addr,
+              tags_addr,
+              page_size,
+              header_version,
+              os_version,
+          ) = struct.unpack("<10I", base[8:48])
+
+          assert header_version == 0, f"Unexpected header_version: {header_version}"
+          assert second_size == 0, f"Unexpected second_size: {second_size}"
+
+          name = base[48:64]
+          old_cmdline = base[64:576].split(b"\x00", 1)[0].decode("latin1")
+
+          def align(n: int, p: int) -> int:
+              return ((n + p - 1) // p) * p
+
+          ramdisk_off = page_size + align(old_ksize, page_size)
+          ramdisk = base[ramdisk_off : ramdisk_off + ramdisk_size]
+          assert len(ramdisk) == ramdisk_size, "Truncated ramdisk"
+
+          with open(NEW_KERNEL, "rb") as f:
+              new_kernel = f.read()
+
+          # Compute AOSP boot image SHA-1 ID (v0)
+          sha = hashlib.sha1()
+          sha.update(new_kernel)
+          sha.update(struct.pack("<I", len(new_kernel)))
+          sha.update(ramdisk)
+          sha.update(struct.pack("<I", len(ramdisk)))
+          sha.update(b"")
+          sha.update(struct.pack("<I", 0))
+          boot_id = sha.digest() + b"\x00" * 12
+
+          header = bytearray(page_size)
+          header[0:8] = b"ANDROID!"
+          struct.pack_into(
+              "<10I",
+              header,
+              8,
+              len(new_kernel),
+              kernel_addr,
+              len(ramdisk),
+              ramdisk_addr,
+              0,
+              second_addr,
+              tags_addr,
+              page_size,
+              header_version,
+              os_version,
+          )
+          header[48:64] = name
+          header[64 : 64 + len(NEW_CMDLINE)] = NEW_CMDLINE
+          header[576:608] = boot_id
+
+          out = bytes(header) + pad_to(new_kernel, page_size) + pad_to(ramdisk, page_size)
+          assert len(out) <= MAX_BOOT_SIZE, f"Boot image too large: {len(out)} > {MAX_BOOT_SIZE}"
+
+          with open(OUT_BOOT, "wb") as f:
+              f.write(out)
+
+          # Round-trip verification
+          with open(OUT_BOOT, "rb") as f:
+              chk = f.read()
+          chk_ksize, _, chk_rsize, _, _, _, _, chk_ps, _, _ = struct.unpack("<10I", chk[8:48])
+          chk_cmd = chk[64:576].split(b"\x00", 1)[0]
+          chk_roff = chk_ps + align(chk_ksize, chk_ps)
+          chk_ramdisk = chk[chk_roff : chk_roff + chk_rsize]
+          assert chk_ksize == len(new_kernel)
+          assert chk_cmd == NEW_CMDLINE
+          assert hashlib.sha256(chk_ramdisk).digest() == hashlib.sha256(ramdisk).digest()
+
+          print(f"Base boot.img:    {BASE_BOOT} ({len(base)} bytes)")
+          print(f"Old kernel size:  {old_ksize} bytes")
+          print(f"New kernel size:  {len(new_kernel)} bytes")
+          print(f"Ramdisk SHA-256:  {hashlib.sha256(ramdisk).hexdigest()} (preserved byte-for-byte)")
+          print(f"Old cmdline:      {old_cmdline}")
+          print(f"New cmdline:      {NEW_CMDLINE.decode('ascii')}")
+          print(f"Output boot.img:  {OUT_BOOT} ({len(out)} bytes / {MAX_BOOT_SIZE} max)")
+          PYEOF
+
+          ls -lh artifacts/arrow-419-boot.img
+
       - name: Package AnyKernel3 Zip
         run: |
           git clone https://github.com/osm0sis/AnyKernel3.git --depth=1 anykernel
@@ -114,7 +242,7 @@ jobs:
 
           cp artifacts/Image.gz-dtb anykernel/Image.gz-dtb
 
-          ZIP_NAME="AnyKernel3-PL2-4.19-lineage-24.0-${{ github.run_number }}.zip"
+          ZIP_NAME="AnyKernel3-PL2-4.19-Arrow-419-${{ github.run_number }}.zip"
           cd anykernel
           zip -r9 "../artifacts/${ZIP_NAME}" * -x README.md
           cd ..
@@ -150,7 +278,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: Nokia-PL2-419-Kernel
+          name: Nokia-PL2-Arrow-419-Boot
           path: |
             artifacts/*
             build.log
@@ -160,11 +288,12 @@ jobs:
         if: success()
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: kernel-4.19-pl2-run${{ github.run_number }}
-          name: Nokia 6.1 (PL2) 4.19 Kernel (Run #${{ github.run_number }})
+          tag_name: arrow-419-pl2-run${{ github.run_number }}
+          name: Nokia 6.1 (PL2) Arrow-419 Boot (Run #${{ github.run_number }})
           draft: false
           prerelease: false
           files: |
+            artifacts/arrow-419-boot.img
             artifacts/*.zip
             artifacts/Image.gz
             artifacts/Image.gz-dtb
