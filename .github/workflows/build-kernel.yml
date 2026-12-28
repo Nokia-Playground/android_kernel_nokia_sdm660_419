@@ -31,7 +31,7 @@ jobs:
         run: |
           set -e -x -o pipefail
 
-          COMMON_FLAGS="O=out ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_COMPAT=arm-linux-gnueabi-"
+          COMMON_FLAGS="O=out ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_COMPAT=arm-linux-gnueabi- LOCALVERSION="
 
           # Merge sdm660-perf + nokia + PL2 configs
           make $COMMON_FLAGS \
