@@ -33,10 +33,12 @@ static DEFINE_SPINLOCK(suspend_lock);
 #define MAX_TZ_VERSION		0
 
 /*
- * CEILING is 50msec, larger than any standard
- * frame length, but less than the idle timer.
+ * CEILING is 14msec, just under a single 60Hz frame budget (16.67msec),
+ * so sustained UI/animation frames burst-ramp immediately instead of
+ * waiting for 3 dropped frames (stock 50msec), while light frames still
+ * scale normally through TrustZone for battery savings.
  */
-#define CEILING			50000
+#define CEILING			14000
 #define TZ_RESET_ID		0x3
 #define TZ_UPDATE_ID		0x4
 #define TZ_INIT_ID		0x6
