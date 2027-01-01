@@ -61,7 +61,7 @@ jobs:
           echo "Kernel images built successfully:"
           ls -lh artifacts/
 
-      - name: Repack arrow_boot.img and pe_boot.img with 4.19 Kernel & Cleaned Cmdline
+      - name: Repack arrow_boot.img with 4.19 Kernel, 2024-01 Patch Level & Cleaned Cmdline
         env:
           RUN_NUMBER: ${{ github.run_number }}
         run: |
@@ -99,6 +99,10 @@ jobs:
           def align(n: int, p: int) -> int:
               return ((n + p - 1) // p) * p
 
+          # Match NothingOS/PE13 ro.build.version.security_patch (2024-01-05) so QTEE keymaster-3-0 configure() succeeds
+          TARGET_PATCH_YEAR = 2024
+          TARGET_PATCH_MONTH = 1
+
           def decode_os_version(os_version: int) -> str:
               major = (os_version >> 25) & 0x7F
               minor = (os_version >> 18) & 0x7F
@@ -106,6 +110,10 @@ jobs:
               yr = ((os_version >> 4) & 0x7F) + 2000
               mo = os_version & 0xF
               return f"{major}.{minor}.{patch} (patch {yr:04d}-{mo:02d})"
+
+          def set_patch_level(os_version: int, year: int, month: int) -> int:
+              patch_bits = ((year - 2000) << 4) | (month & 0xF)
+              return (os_version & ~0x7FF) | patch_bits
 
           def repack_boot(base_boot: str, out_boot: str, new_kernel: bytes) -> None:
               with open(base_boot, "rb") as f:
@@ -124,12 +132,13 @@ jobs:
                   tags_addr,
                   page_size,
                   header_version,
-                  os_version,
+                  old_os_version,
               ) = struct.unpack("<10I", base[8:48])
 
               assert header_version == 0, f"{base_boot}: unexpected header_version {header_version}"
               assert second_size == 0, f"{base_boot}: unexpected second_size {second_size}"
 
+              os_version = set_patch_level(old_os_version, TARGET_PATCH_YEAR, TARGET_PATCH_MONTH)
               name = base[48:64]
               old_cmdline = base[64:576].split(b"\x00", 1)[0].decode("latin1")
 
@@ -188,7 +197,7 @@ jobs:
 
               print(f"=== {base_boot} -> {out_boot} ===")
               print(f"  Base size:       {len(base)} bytes | Output size: {len(out)} bytes / {MAX_BOOT_SIZE} max")
-              print(f"  OS / patch:      {decode_os_version(os_version)}")
+              print(f"  OS / patch:      {decode_os_version(old_os_version)} -> {decode_os_version(os_version)}")
               print(f"  Old kernel size: {old_ksize} bytes | New kernel size: {len(new_kernel)} bytes")
               print(f"  Ramdisk SHA-256: {hashlib.sha256(ramdisk).hexdigest()} (preserved byte-for-byte)")
               print(f"  Old cmdline:     {old_cmdline}")
@@ -197,17 +206,13 @@ jobs:
           with open(NEW_KERNEL, "rb") as f:
               new_kernel = f.read()
 
-          targets = [
-              ("arrow_boot.img", f"artifacts/arrow_boot_{RUN_NUMBER}.img"),
-              ("pe_boot.img", f"artifacts/pe_boot_{RUN_NUMBER}.img"),
-          ]
-          for base_boot, out_boot in targets:
-              if not os.path.isfile(base_boot):
-                  raise FileNotFoundError(f"Missing base boot image: {base_boot}")
-              repack_boot(base_boot, out_boot, new_kernel)
+          out_boot = f"artifacts/arrow_boot_{RUN_NUMBER}.img"
+          if not os.path.isfile("arrow_boot.img"):
+              raise FileNotFoundError("Missing base boot image: arrow_boot.img")
+          repack_boot("arrow_boot.img", out_boot, new_kernel)
           PYEOF
 
-          ls -lh "artifacts/arrow_boot_${RUN_NUMBER}.img" "artifacts/pe_boot_${RUN_NUMBER}.img"
+          ls -lh "artifacts/arrow_boot_${RUN_NUMBER}.img"
 
       - name: Package AnyKernel3 Zip
         run: |
@@ -325,7 +330,6 @@ jobs:
           prerelease: false
           files: |
             artifacts/arrow_boot_${{ github.run_number }}.img
-            artifacts/pe_boot_${{ github.run_number }}.img
             artifacts/*.zip
             artifacts/Image.gz
             artifacts/Image.gz-dtb
@@ -340,20 +344,16 @@ jobs:
           RUN_NUMBER: ${{ github.run_number }}
         run: |
           BOOT_NAME="arrow_boot_${RUN_NUMBER}.img"
-          PE_BOOT_NAME="pe_boot_${RUN_NUMBER}.img"
           ZIP_NAME="AnyKernel3-PL2-4.19-Arrow-419-${RUN_NUMBER}.zip"
           {
             echo "### Arrow-419 Build Successful (Run #${RUN_NUMBER})"
             echo ""
             echo "- **Release Page:** [arrow-419-pl2-run${RUN_NUMBER}](${RELEASE_URL})"
-            echo "- **ArrowOS Boot Image:** \`${BOOT_NAME}\`"
-            echo "- **PE / NothingOS Boot Image (os_patch_level=2024-01, early ADB, no verify):** \`${PE_BOOT_NAME}\`"
+            echo "- **Boot Image (os_patch_level=2024-01, cleaned 4.19 cmdline):** \`${BOOT_NAME}\`"
             echo "- **AnyKernel3 Zip (with 4.19 cmdline cleanup):** \`${ZIP_NAME}\`"
             echo ""
-            echo "#### Quick Test (NothingOS / PE 13 port)"
+            echo "#### Quick Test"
             echo '```bash'
-            echo "fastboot boot ${PE_BOOT_NAME}"
-            echo "# or flash active slot:"
-            echo "fastboot flash boot_b ${PE_BOOT_NAME}"
+            echo "fastboot flash boot_a ${BOOT_NAME}"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
