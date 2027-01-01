@@ -61,7 +61,7 @@ jobs:
           echo "Kernel images built successfully:"
           ls -lh artifacts/
 
-      - name: Repack arrow_boot.img with 4.19 Kernel & Arrow-419 Cmdline
+      - name: Repack arrow_boot.img and pe_boot.img with 4.19 Kernel & Cleaned Cmdline
         env:
           RUN_NUMBER: ${{ github.run_number }}
         run: |
@@ -70,10 +70,8 @@ jobs:
           import os
           import struct
 
-          BASE_BOOT = "arrow_boot.img"
           NEW_KERNEL = "artifacts/Image.gz-dtb"
           RUN_NUMBER = os.environ["RUN_NUMBER"]
-          OUT_BOOT = f"artifacts/arrow_boot_{RUN_NUMBER}.img"
           MAX_BOOT_SIZE = 67108864  # 64 MiB PL2 boot partition
 
           NEW_CMDLINE = (
@@ -98,99 +96,118 @@ jobs:
               rem = len(data) % page_size
               return data if rem == 0 else data + b"\x00" * (page_size - rem)
 
-          with open(BASE_BOOT, "rb") as f:
-              base = f.read()
-
-          magic = base[:8]
-          assert magic == b"ANDROID!", f"Bad magic: {magic!r}"
-
-          (
-              old_ksize,
-              kernel_addr,
-              ramdisk_size,
-              ramdisk_addr,
-              second_size,
-              second_addr,
-              tags_addr,
-              page_size,
-              header_version,
-              os_version,
-          ) = struct.unpack("<10I", base[8:48])
-
-          assert header_version == 0, f"Unexpected header_version: {header_version}"
-          assert second_size == 0, f"Unexpected second_size: {second_size}"
-
-          name = base[48:64]
-          old_cmdline = base[64:576].split(b"\x00", 1)[0].decode("latin1")
-
           def align(n: int, p: int) -> int:
               return ((n + p - 1) // p) * p
 
-          ramdisk_off = page_size + align(old_ksize, page_size)
-          ramdisk = base[ramdisk_off : ramdisk_off + ramdisk_size]
-          assert len(ramdisk) == ramdisk_size, "Truncated ramdisk"
+          def decode_os_version(os_version: int) -> str:
+              major = (os_version >> 25) & 0x7F
+              minor = (os_version >> 18) & 0x7F
+              patch = (os_version >> 11) & 0x7F
+              yr = ((os_version >> 4) & 0x7F) + 2000
+              mo = os_version & 0xF
+              return f"{major}.{minor}.{patch} (patch {yr:04d}-{mo:02d})"
+
+          def repack_boot(base_boot: str, out_boot: str, new_kernel: bytes) -> None:
+              with open(base_boot, "rb") as f:
+                  base = f.read()
+
+              magic = base[:8]
+              assert magic == b"ANDROID!", f"{base_boot}: bad magic {magic!r}"
+
+              (
+                  old_ksize,
+                  kernel_addr,
+                  ramdisk_size,
+                  ramdisk_addr,
+                  second_size,
+                  second_addr,
+                  tags_addr,
+                  page_size,
+                  header_version,
+                  os_version,
+              ) = struct.unpack("<10I", base[8:48])
+
+              assert header_version == 0, f"{base_boot}: unexpected header_version {header_version}"
+              assert second_size == 0, f"{base_boot}: unexpected second_size {second_size}"
+
+              name = base[48:64]
+              old_cmdline = base[64:576].split(b"\x00", 1)[0].decode("latin1")
+
+              ramdisk_off = page_size + align(old_ksize, page_size)
+              ramdisk = base[ramdisk_off : ramdisk_off + ramdisk_size]
+              assert len(ramdisk) == ramdisk_size, f"{base_boot}: truncated ramdisk"
+
+              # Compute AOSP boot image SHA-1 ID (v0)
+              sha = hashlib.sha1()
+              sha.update(new_kernel)
+              sha.update(struct.pack("<I", len(new_kernel)))
+              sha.update(ramdisk)
+              sha.update(struct.pack("<I", len(ramdisk)))
+              sha.update(b"")
+              sha.update(struct.pack("<I", 0))
+              boot_id = sha.digest() + b"\x00" * 12
+
+              header = bytearray(page_size)
+              header[0:8] = b"ANDROID!"
+              struct.pack_into(
+                  "<10I",
+                  header,
+                  8,
+                  len(new_kernel),
+                  kernel_addr,
+                  len(ramdisk),
+                  ramdisk_addr,
+                  0,
+                  second_addr,
+                  tags_addr,
+                  page_size,
+                  header_version,
+                  os_version,
+              )
+              header[48:64] = name
+              header[64 : 64 + len(NEW_CMDLINE)] = NEW_CMDLINE
+              header[576:608] = boot_id
+
+              out = bytes(header) + pad_to(new_kernel, page_size) + pad_to(ramdisk, page_size)
+              assert len(out) <= MAX_BOOT_SIZE, f"{out_boot}: too large ({len(out)} > {MAX_BOOT_SIZE})"
+
+              with open(out_boot, "wb") as f:
+                  f.write(out)
+
+              # Round-trip verification
+              with open(out_boot, "rb") as f:
+                  chk = f.read()
+              chk_ksize, _, chk_rsize, _, _, _, _, chk_ps, _, chk_osv = struct.unpack("<10I", chk[8:48])
+              chk_cmd = chk[64:576].split(b"\x00", 1)[0]
+              chk_roff = chk_ps + align(chk_ksize, chk_ps)
+              chk_ramdisk = chk[chk_roff : chk_roff + chk_rsize]
+              assert chk_ksize == len(new_kernel)
+              assert chk_cmd == NEW_CMDLINE
+              assert chk_osv == os_version
+              assert hashlib.sha256(chk_ramdisk).digest() == hashlib.sha256(ramdisk).digest()
+
+              print(f"=== {base_boot} -> {out_boot} ===")
+              print(f"  Base size:       {len(base)} bytes | Output size: {len(out)} bytes / {MAX_BOOT_SIZE} max")
+              print(f"  OS / patch:      {decode_os_version(os_version)}")
+              print(f"  Old kernel size: {old_ksize} bytes | New kernel size: {len(new_kernel)} bytes")
+              print(f"  Ramdisk SHA-256: {hashlib.sha256(ramdisk).hexdigest()} (preserved byte-for-byte)")
+              print(f"  Old cmdline:     {old_cmdline}")
+              print(f"  New cmdline:     {NEW_CMDLINE.decode('ascii')}")
 
           with open(NEW_KERNEL, "rb") as f:
               new_kernel = f.read()
 
-          # Compute AOSP boot image SHA-1 ID (v0)
-          sha = hashlib.sha1()
-          sha.update(new_kernel)
-          sha.update(struct.pack("<I", len(new_kernel)))
-          sha.update(ramdisk)
-          sha.update(struct.pack("<I", len(ramdisk)))
-          sha.update(b"")
-          sha.update(struct.pack("<I", 0))
-          boot_id = sha.digest() + b"\x00" * 12
-
-          header = bytearray(page_size)
-          header[0:8] = b"ANDROID!"
-          struct.pack_into(
-              "<10I",
-              header,
-              8,
-              len(new_kernel),
-              kernel_addr,
-              len(ramdisk),
-              ramdisk_addr,
-              0,
-              second_addr,
-              tags_addr,
-              page_size,
-              header_version,
-              os_version,
-          )
-          header[48:64] = name
-          header[64 : 64 + len(NEW_CMDLINE)] = NEW_CMDLINE
-          header[576:608] = boot_id
-
-          out = bytes(header) + pad_to(new_kernel, page_size) + pad_to(ramdisk, page_size)
-          assert len(out) <= MAX_BOOT_SIZE, f"Boot image too large: {len(out)} > {MAX_BOOT_SIZE}"
-
-          with open(OUT_BOOT, "wb") as f:
-              f.write(out)
-
-          # Round-trip verification
-          with open(OUT_BOOT, "rb") as f:
-              chk = f.read()
-          chk_ksize, _, chk_rsize, _, _, _, _, chk_ps, _, _ = struct.unpack("<10I", chk[8:48])
-          chk_cmd = chk[64:576].split(b"\x00", 1)[0]
-          chk_roff = chk_ps + align(chk_ksize, chk_ps)
-          chk_ramdisk = chk[chk_roff : chk_roff + chk_rsize]
-          assert chk_ksize == len(new_kernel)
-          assert chk_cmd == NEW_CMDLINE
-          assert hashlib.sha256(chk_ramdisk).digest() == hashlib.sha256(ramdisk).digest()
-
-          print(f"Base boot.img:    {BASE_BOOT} ({len(base)} bytes)")
-          print(f"Old kernel size:  {old_ksize} bytes")
-          print(f"New kernel size:  {len(new_kernel)} bytes")
-          print(f"Ramdisk SHA-256:  {hashlib.sha256(ramdisk).hexdigest()} (preserved byte-for-byte)")
-          print(f"Old cmdline:      {old_cmdline}")
-          print(f"New cmdline:      {NEW_CMDLINE.decode('ascii')}")
-          print(f"Output boot.img:  {OUT_BOOT} ({len(out)} bytes / {MAX_BOOT_SIZE} max)")
+          targets = [
+              ("arrow_boot.img", f"artifacts/arrow_boot_{RUN_NUMBER}.img"),
+              ("pe_boot.img", f"artifacts/pe_boot_{RUN_NUMBER}.img"),
+          ]
+          for base_boot, out_boot in targets:
+              if not os.path.isfile(base_boot):
+                  raise FileNotFoundError(f"Missing base boot image: {base_boot}")
+              repack_boot(base_boot, out_boot, new_kernel)
           PYEOF
 
-          ls -lh "artifacts/arrow_boot_${RUN_NUMBER}.img"
+          ls -lh "artifacts/arrow_boot_${RUN_NUMBER}.img" "artifacts/pe_boot_${RUN_NUMBER}.img"
 
       - name: Package AnyKernel3 Zip
         run: |
@@ -238,6 +255,16 @@ jobs:
 
           # boot install
           dump_boot;
+
+          # Strip legacy 4.4-only/dead cmdline flags and enforce 4.19 bring-up flags
+          patch_cmdline "androidboot.console=" "";
+          patch_cmdline "console=" "";
+          patch_cmdline "earlycon=" "";
+          patch_cmdline "sched_enable_hmp=" "";
+          patch_cmdline "swiotlb=" "";
+          patch_cmdline "androidboot.boot_devices=" "androidboot.boot_devices=soc/c0c4000.sdhci";
+          patch_cmdline "androidboot.selinux=" "androidboot.selinux=permissive";
+          patch_cmdline "printk.devkmsg=" "printk.devkmsg=on";
 
           write_boot;
           ## end boot install
@@ -298,6 +325,7 @@ jobs:
           prerelease: false
           files: |
             artifacts/arrow_boot_${{ github.run_number }}.img
+            artifacts/pe_boot_${{ github.run_number }}.img
             artifacts/*.zip
             artifacts/Image.gz
             artifacts/Image.gz-dtb
@@ -312,18 +340,20 @@ jobs:
           RUN_NUMBER: ${{ github.run_number }}
         run: |
           BOOT_NAME="arrow_boot_${RUN_NUMBER}.img"
+          PE_BOOT_NAME="pe_boot_${RUN_NUMBER}.img"
           ZIP_NAME="AnyKernel3-PL2-4.19-Arrow-419-${RUN_NUMBER}.zip"
           {
             echo "### Arrow-419 Build Successful (Run #${RUN_NUMBER})"
             echo ""
             echo "- **Release Page:** [arrow-419-pl2-run${RUN_NUMBER}](${RELEASE_URL})"
-            echo "- **Boot Image:** \`${BOOT_NAME}\`"
-            echo "- **AnyKernel3 Zip:** \`${ZIP_NAME}\`"
+            echo "- **ArrowOS Boot Image:** \`${BOOT_NAME}\`"
+            echo "- **PE / NothingOS Boot Image (os_patch_level=2024-01, early ADB, no verify):** \`${PE_BOOT_NAME}\`"
+            echo "- **AnyKernel3 Zip (with 4.19 cmdline cleanup):** \`${ZIP_NAME}\`"
             echo ""
-            echo "#### Quick Test"
+            echo "#### Quick Test (NothingOS / PE 13 port)"
             echo '```bash'
-            echo "fastboot boot ${BOOT_NAME}"
+            echo "fastboot boot ${PE_BOOT_NAME}"
             echo "# or flash active slot:"
-            echo "fastboot flash boot_b ${BOOT_NAME}"
+            echo "fastboot flash boot_b ${PE_BOOT_NAME}"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
