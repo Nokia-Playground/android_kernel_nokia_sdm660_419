@@ -325,6 +325,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: arrow-419-pl2-run${{ github.run_number }}
+          target_commitish: Arrow-419
           name: Nokia 6.1 (PL2) Arrow-419 Boot (Run #${{ github.run_number }})
           draft: false
           prerelease: false
