@@ -522,7 +522,9 @@ TRACE_EVENT(f2fs_truncate_partial_nodes,
 	TP_STRUCT__entry(
 		__field(dev_t,	dev)
 		__field(ino_t,	ino)
-		__array(nid_t,	nid, 3)
+		__field(nid_t,	nid0)
+		__field(nid_t,	nid1)
+		__field(nid_t,	nid2)
 		__field(int,	depth)
 		__field(int,	err)
 	),
@@ -530,9 +532,9 @@ TRACE_EVENT(f2fs_truncate_partial_nodes,
 	TP_fast_assign(
 		__entry->dev	= inode->i_sb->s_dev;
 		__entry->ino	= inode->i_ino;
-		__entry->nid[0]	= nid[0];
-		__entry->nid[1]	= nid[1];
-		__entry->nid[2]	= nid[2];
+		__entry->nid0	= nid[0];
+		__entry->nid1	= nid[1];
+		__entry->nid2	= nid[2];
 		__entry->depth	= depth;
 		__entry->err	= err;
 	),
@@ -540,9 +542,9 @@ TRACE_EVENT(f2fs_truncate_partial_nodes,
 	TP_printk("dev = (%d,%d), ino = %lu, "
 		"nid[0] = %u, nid[1] = %u, nid[2] = %u, depth = %d, err = %d",
 		show_dev_ino(__entry),
-		(unsigned int)__entry->nid[0],
-		(unsigned int)__entry->nid[1],
-		(unsigned int)__entry->nid[2],
+		(unsigned int)__entry->nid0,
+		(unsigned int)__entry->nid1,
+		(unsigned int)__entry->nid2,
 		__entry->depth,
 		__entry->err)
 );
