@@ -4,6 +4,7 @@
  */
 
 #include <linux/kernel.h>
+#include <linux/dma-buf.h>
 #include <linux/file.h>
 #include <linux/fs.h>
 #include <linux/uaccess.h>
@@ -23,8 +24,50 @@ union ion_ioctl_arg {
 	struct ion_fd_data fd;
 	struct ion_old_allocation_data old_allocation;
 	struct ion_handle_data handle;
+	struct ion_custom_data custom;
 #endif
 };
+
+#ifdef CONFIG_ION_LEGACY
+static int ion_legacy_cache_op(unsigned int cmd, unsigned long arg)
+{
+	struct ion_flush_data flush;
+	struct dma_buf *dmabuf;
+	int fd;
+	int ret = 0;
+
+	if (copy_from_user(&flush, (void __user *)arg, sizeof(flush)))
+		return -EFAULT;
+
+	fd = flush.fd > 0 ? flush.fd : flush.handle;
+	if (fd < 0)
+		return -EINVAL;
+
+	dmabuf = dma_buf_get(fd);
+	if (IS_ERR(dmabuf))
+		return PTR_ERR(dmabuf);
+
+	switch (cmd) {
+	case ION_IOC_CLEAN_CACHES:
+		ret = dma_buf_end_cpu_access(dmabuf, DMA_TO_DEVICE);
+		break;
+	case ION_IOC_INV_CACHES:
+		ret = dma_buf_begin_cpu_access(dmabuf, DMA_FROM_DEVICE);
+		break;
+	case ION_IOC_CLEAN_INV_CACHES:
+		ret = dma_buf_end_cpu_access(dmabuf, DMA_TO_DEVICE);
+		if (!ret)
+			ret = dma_buf_begin_cpu_access(dmabuf, DMA_FROM_DEVICE);
+		break;
+	default:
+		ret = -ENOTTY;
+		break;
+	}
+
+	dma_buf_put(dmabuf);
+	return ret;
+}
+#endif
 
 static int validate_ioctl_arg(unsigned int cmd, union ion_ioctl_arg *arg)
 {
@@ -161,6 +204,9 @@ long ion_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		break;
 	case ION_IOC_IMPORT:
 		data.fd.handle = data.fd.fd;
+		break;
+	case ION_IOC_CUSTOM:
+		ret = ion_legacy_cache_op(data.custom.cmd, data.custom.arg);
 		break;
 #endif
 	default:

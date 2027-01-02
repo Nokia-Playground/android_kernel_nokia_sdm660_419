@@ -144,6 +144,7 @@ struct ion_heap *ion_cma_heap_create(struct ion_platform_heap *data)
 	 */
 	cma_heap->cma = dev->cma_area;
 	cma_heap->heap.type = ION_HEAP_TYPE_DMA;
+	cma_heap->heap.priv = dev;
 	return &cma_heap->heap;
 }
 
@@ -240,5 +241,6 @@ struct ion_heap *ion_cma_secure_heap_create(struct ion_platform_heap *data)
 	 */
 	cma_heap->cma = dev->cma_area;
 	cma_heap->heap.type = (enum ion_heap_type)ION_HEAP_TYPE_HYP_CMA;
+	cma_heap->heap.priv = dev;
 	return &cma_heap->heap;
 }
