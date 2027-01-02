@@ -1272,48 +1272,21 @@ static inline unsigned int VENUS_BUFFER_SIZE(unsigned int color_fmt,
 		size = y_plane + uv_plane;
 		break;
 	case COLOR_FMT_NV12_UBWC:
+		y_ubwc_plane = MSM_MEDIA_ALIGN(y_stride * y_sclines, 4096);
+		uv_ubwc_plane = MSM_MEDIA_ALIGN(uv_stride * uv_sclines, 4096);
 		y_meta_stride = VENUS_Y_META_STRIDE(color_fmt, width);
+		y_meta_scanlines = VENUS_Y_META_SCANLINES(color_fmt, height);
+		y_meta_plane = MSM_MEDIA_ALIGN(
+				y_meta_stride * y_meta_scanlines, 4096);
 		uv_meta_stride = VENUS_UV_META_STRIDE(color_fmt, width);
-		if (width <= INTERLACE_WIDTH_MAX &&
-			height <= INTERLACE_HEIGHT_MAX &&
-			(height * width) / 256 <= INTERLACE_MB_PER_FRAME_MAX) {
-			y_sclines =
-				VENUS_Y_SCANLINES(color_fmt, (height+1)>>1);
-			y_ubwc_plane =
-				MSM_MEDIA_ALIGN(y_stride * y_sclines, 4096);
-			uv_sclines =
-				VENUS_UV_SCANLINES(color_fmt, (height+1)>>1);
-			uv_ubwc_plane =
-				MSM_MEDIA_ALIGN(uv_stride * uv_sclines, 4096);
-			y_meta_scanlines =
-			VENUS_Y_META_SCANLINES(color_fmt, (height+1)>>1);
-			y_meta_plane = MSM_MEDIA_ALIGN(
-				y_meta_stride * y_meta_scanlines, 4096);
-			uv_meta_scanlines =
-			VENUS_UV_META_SCANLINES(color_fmt, (height+1)>>1);
-			uv_meta_plane = MSM_MEDIA_ALIGN(uv_meta_stride *
-				uv_meta_scanlines, 4096);
-			size = (y_ubwc_plane + uv_ubwc_plane + y_meta_plane +
-				uv_meta_plane)*2+(64 * y_stride);
-		} else {
-			y_sclines = VENUS_Y_SCANLINES(color_fmt, height);
-			y_ubwc_plane =
-				MSM_MEDIA_ALIGN(y_stride * y_sclines, 4096);
-			uv_sclines = VENUS_UV_SCANLINES(color_fmt, height);
-			uv_ubwc_plane =
-				MSM_MEDIA_ALIGN(uv_stride * uv_sclines, 4096);
-			y_meta_scanlines =
-				VENUS_Y_META_SCANLINES(color_fmt, height);
-			y_meta_plane = MSM_MEDIA_ALIGN(
-				y_meta_stride * y_meta_scanlines, 4096);
-			uv_meta_scanlines =
-				VENUS_UV_META_SCANLINES(color_fmt, height);
-			uv_meta_plane = MSM_MEDIA_ALIGN(uv_meta_stride *
-				uv_meta_scanlines, 4096);
-			size = (y_ubwc_plane + uv_ubwc_plane + y_meta_plane +
-				uv_meta_plane)+(64 * y_stride);
-		}
-		size += UBWC_EXTRA_SIZE;
+		uv_meta_scanlines = VENUS_UV_META_SCANLINES(color_fmt, height);
+		uv_meta_plane = MSM_MEDIA_ALIGN(uv_meta_stride *
+					uv_meta_scanlines, 4096);
+		/* Match msm-4.4 progressive NV12_UBWC size expected by vendor gralloc/OMX. */
+		size = y_ubwc_plane + uv_ubwc_plane + y_meta_plane +
+			uv_meta_plane +
+			((UBWC_EXTRA_SIZE) > (64 * y_stride) ?
+				(UBWC_EXTRA_SIZE) : (64 * y_stride));
 		break;
 	case COLOR_FMT_NV12_BPP10_UBWC:
 		y_ubwc_plane = MSM_MEDIA_ALIGN(y_stride * y_sclines, 4096);

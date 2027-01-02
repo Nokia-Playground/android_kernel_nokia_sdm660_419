@@ -1175,11 +1175,9 @@ int create_pkt_cmd_session_set_property(
 		break;
 	}
 	case HAL_PARAM_UNCOMPRESSED_PLANE_ACTUAL_CONSTRAINTS_INFO:
-		break;
 	case HAL_PARAM_UNCOMPRESSED_PLANE_ACTUAL_INFO:
-		break;
 	case HAL_PARAM_EXTRA_DATA_HEADER_CONFIG:
-		break;
+		return -ENOTSUPP;
 	case HAL_PARAM_FRAME_SIZE:
 	{
 		struct hfi_frame_size *hfi;
@@ -1395,9 +1393,8 @@ int create_pkt_cmd_session_set_property(
 		pkt->size += sizeof(u32);
 		break;
 	case HAL_PARAM_VENC_MPEG4_SHORT_HEADER:
-		break;
 	case HAL_PARAM_VENC_MPEG4_AC_PREDICTION:
-		break;
+		return -ENOTSUPP;
 	case HAL_CONFIG_VENC_TARGET_BITRATE:
 	{
 		struct hfi_bitrate *hfi;
