@@ -786,7 +786,7 @@ int msm_comm_set_color_format_constraints(struct msm_vidc_inst *inst,
 	rc = call_hfi_op(hdev,
 		session_set_property,
 		inst->session,
-		HFI_PROPERTY_PARAM_UNCOMPRESSED_PLANE_ACTUAL_CONSTRAINTS_INFO,
+		HAL_PARAM_UNCOMPRESSED_PLANE_ACTUAL_CONSTRAINTS_INFO,
 		pconstraint);
 	if (rc)
 		dprintk(VIDC_ERR,
